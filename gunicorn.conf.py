@@ -13,3 +13,9 @@ def post_fork(server, worker):
     from mysite.telemetry import init_telemetry
 
     init_telemetry()
+
+
+def worker_exit(server, worker):
+    from mysite.telemetry import shutdown_telemetry
+
+    shutdown_telemetry()

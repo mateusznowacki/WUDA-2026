@@ -14,6 +14,8 @@ except ImportError:  # pragma: no cover - fallback when OTel is not installed lo
 logger = logging.getLogger(__name__)
 
 _initialized = False
+_tracer_provider = None
+_meter_provider = None
 
 
 class OtelContextFilter(logging.Filter):
@@ -87,8 +89,10 @@ def get_polls_instruments():
 
 
 def _observe_questions(options):
+    from django.db import close_old_connections
     from opentelemetry.metrics import Observation
 
+    close_old_connections()
     try:
         from polls.models import Question
 
@@ -96,13 +100,20 @@ def _observe_questions(options):
     except Exception:
         logger.debug("Skipping polls.questions observation; database unavailable", exc_info=True)
         return
+    finally:
+        close_old_connections()
     yield Observation(count)
 
 
 def init_telemetry():
     """Initialize OpenTelemetry tracing, metrics, and auto-instrumentation once per process."""
-    global _initialized
+    global _initialized, _tracer_provider, _meter_provider
     if _initialized:
+        return
+    if os.environ.get("OTEL_SDK_DISABLED", "").strip().lower() == "true":
+        return
+    if trace is None or metrics is None:
+        logger.warning("OpenTelemetry packages not installed; skipping telemetry initialization")
         return
 
     from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
@@ -119,7 +130,11 @@ def init_telemetry():
     service_name = os.environ.get("OTEL_SERVICE_NAME", "polls")
     service_version = os.environ.get("OTEL_SERVICE_VERSION", "1.0.0")
     endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4317")
-    insecure = endpoint.startswith("http://")
+    insecure_env = os.environ.get("OTEL_EXPORTER_OTLP_INSECURE")
+    if insecure_env is not None:
+        insecure = insecure_env.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        insecure = endpoint.startswith("http://")
 
     resource = Resource.create(
         {
@@ -133,12 +148,14 @@ def init_telemetry():
         BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint, insecure=insecure))
     )
     trace.set_tracer_provider(tracer_provider)
+    _tracer_provider = tracer_provider
 
     metric_reader = PeriodicExportingMetricReader(
         OTLPMetricExporter(endpoint=endpoint, insecure=insecure)
     )
     meter_provider = MeterProvider(resource=resource, metric_readers=[metric_reader])
     metrics.set_meter_provider(meter_provider)
+    _meter_provider = meter_provider
 
     os.environ.setdefault("OTEL_PYTHON_LOG_CORRELATION", "true")
     DjangoInstrumentor().instrument()
@@ -157,3 +174,19 @@ def init_telemetry():
     )
 
     _initialized = True
+
+
+def shutdown_telemetry():
+    """Flush and shut down OpenTelemetry providers cleanly on worker exit."""
+    global _initialized, _tracer_provider, _meter_provider
+    if not _initialized:
+        return
+    for provider in (_tracer_provider, _meter_provider):
+        if provider is not None:
+            try:
+                provider.shutdown()
+            except Exception:
+                logger.debug("Error shutting down telemetry provider", exc_info=True)
+    _tracer_provider = None
+    _meter_provider = None
+    _initialized = False
