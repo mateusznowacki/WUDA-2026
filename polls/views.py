@@ -52,7 +52,7 @@ def vote(request, question_id):
         question = get_object_or_404(Question, pk=question_id)
         try:
             selected_choice = question.choice_set.get(pk=request.POST['choice'])
-        except (KeyError, Choice.DoesNotExist):
+        except (KeyError, ValueError, Choice.DoesNotExist):
             vote_errors_counter.add(1)
             logger.warning("Vote failed for question_id=%s: no valid choice selected", question.id)
             # Redisplay the question voting form.
@@ -66,7 +66,7 @@ def vote(request, question_id):
                 span.set_attribute("poll.question_id", question.id)
                 span.set_attribute("poll.choice_id", selected_choice.id)
                 selected_choice.votes = F("votes") + 1
-                selected_choice.save()
+                selected_choice.save(update_fields=["votes"])
             votes_counter.add(1, {"question_id": str(question.id)})
             logger.info("Vote recorded for question_id=%s choice_id=%s", question.id, selected_choice.id)
             # Always return an HttpResponseRedirect after successfully dealing
