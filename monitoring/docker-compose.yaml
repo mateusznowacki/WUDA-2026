@@ -1,5 +1,3 @@
-
-
 services:
   otel-collector:
     # Jeżeli to czytasz, to nie zmieniaj tagu

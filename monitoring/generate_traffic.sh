@@ -8,6 +8,8 @@ SLEEP_SECONDS="${SLEEP_SECONDS:-0.5}"
 COOKIE_JAR="$(mktemp)"
 trap 'rm -f "${COOKIE_JAR}"' EXIT
 
+CURL_OPTS=(--connect-timeout 5 --max-time 15)
+
 echo "Starting traffic generator against ${BASE_URL} (${ITERATIONS} iterations, sleep ${SLEEP_SECONDS}s)"
 
 valid_votes=0
@@ -16,7 +18,7 @@ not_found_hits=0
 
 for i in $(seq 1 "${ITERATIONS}"); do
   # 1. Open question list
-  index_html="$(curl -sS -c "${COOKIE_JAR}" -b "${COOKIE_JAR}" -w "\n%{http_code}" "${BASE_URL}/polls/")"
+  index_html="$(curl "${CURL_OPTS[@]}" -sS -c "${COOKIE_JAR}" -b "${COOKIE_JAR}" -w "\n%{http_code}" "${BASE_URL}/polls/")"
   index_status="$(echo "${index_html}" | tail -n 1)"
   index_body="$(echo "${index_html}" | sed '$d')"
 
@@ -27,7 +29,7 @@ for i in $(seq 1 "${ITERATIONS}"); do
   fi
 
   # 2. Open question detail and extract CSRF token + first choice ID
-  detail_html="$(curl -sS -c "${COOKIE_JAR}" -b "${COOKIE_JAR}" -w "\n%{http_code}" "${BASE_URL}/polls/${qid}/")"
+  detail_html="$(curl "${CURL_OPTS[@]}" -sS -c "${COOKIE_JAR}" -b "${COOKIE_JAR}" -w "\n%{http_code}" "${BASE_URL}/polls/${qid}/")"
   detail_status="$(echo "${detail_html}" | tail -n 1)"
   detail_body="$(echo "${detail_html}" | sed '$d')"
 
@@ -40,7 +42,7 @@ for i in $(seq 1 "${ITERATIONS}"); do
   fi
 
   # 3. Cast a valid vote (follows redirect to /polls/<qid>/results/)
-  valid_status="$(curl -sS -o /dev/null -L -c "${COOKIE_JAR}" -b "${COOKIE_JAR}" \
+  valid_status="$(curl "${CURL_OPTS[@]}" -sS -o /dev/null -L -c "${COOKIE_JAR}" -b "${COOKIE_JAR}" \
     -e "${BASE_URL}/polls/${qid}/" \
     -w "%{http_code}" \
     "${BASE_URL}/polls/${qid}/vote/" \
@@ -49,7 +51,7 @@ for i in $(seq 1 "${ITERATIONS}"); do
   valid_votes=$((valid_votes + 1))
 
   # 4. Cast an invalid vote without selecting a choice (triggers polls.vote.errors + WARNING log)
-  invalid_status="$(curl -sS -o /dev/null -c "${COOKIE_JAR}" -b "${COOKIE_JAR}" \
+  invalid_status="$(curl "${CURL_OPTS[@]}" -sS -o /dev/null -c "${COOKIE_JAR}" -b "${COOKIE_JAR}" \
     -e "${BASE_URL}/polls/${qid}/" \
     -w "%{http_code}" \
     "${BASE_URL}/polls/${qid}/vote/" \
@@ -57,7 +59,7 @@ for i in $(seq 1 "${ITERATIONS}"); do
   invalid_votes=$((invalid_votes + 1))
 
   # 5. Hit a non-existent URL (triggers 404)
-  nf_status="$(curl -sS -o /dev/null -w "%{http_code}" "${BASE_URL}/polls/does-not-exist-404/")"
+  nf_status="$(curl "${CURL_OPTS[@]}" -sS -o /dev/null -w "%{http_code}" "${BASE_URL}/polls/does-not-exist-404/")"
   not_found_hits=$((not_found_hits + 1))
 
   echo "[${i}/${ITERATIONS}] qid=${qid} choice=${choice_id} | list=${index_status} detail=${detail_status} valid_vote=${valid_status} invalid_vote=${invalid_status} 404=${nf_status}"

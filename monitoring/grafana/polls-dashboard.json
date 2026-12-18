@@ -64,7 +64,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "polls_questions{service_name=\"polls\"}",
+          "expr": "max(polls_questions{service_name=\"polls\"})",
           "instant": true
         }
       ],
