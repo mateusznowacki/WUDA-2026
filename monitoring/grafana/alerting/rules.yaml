@@ -1,0 +1,166 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: Polls Alerts
+    folder: Polls
+    interval: 30s
+    rules:
+      - uid: polls-app-down
+        title: Aplikacja Polls nie działa
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: count(count_over_time(polls_questions{service_name="polls"}[2m]))
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: Alerting
+        execErrState: Alerting
+        for: 0s
+        annotations:
+          summary: Brak danych z aplikacji Polls przez ponad 2 minuty
+          description: Prometheus nie otrzymał metryk z serwisu polls w ostatnich 2 minutach. Sprawdź stan kontenera web i OpenTelemetry Collectora.
+        labels:
+          severity: critical
+          service: polls
+
+      - uid: polls-high-5xx-rate
+        title: Wysoki odsetek błędów 5xx (> 5%)
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: 100 * (sum(rate(http_server_request_duration_seconds_count{service_name="polls", http_response_status_code=~"5.."}[5m])) or vector(0)) / clamp_min(sum(rate(http_server_request_duration_seconds_count{service_name="polls"}[5m])), 0.0001)
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: C
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 5
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: Odsetek odpowiedzi 5xx przekroczył 5% przez 5 minut
+          description: Aplikacja Polls zwraca zbyt wiele błędów serwera (HTTP 5xx). Sprawdź logi aplikacji i trace'y w Jaegerze.
+        labels:
+          severity: critical
+          service: polls
+
+      - uid: polls-high-latency-p95
+        title: Wolne odpowiedzi HTTP (p95 > 500 ms)
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{service_name="polls"}[5m])))
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: C
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0.5
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        annotations:
+          summary: Czas odpowiedzi p95 przekroczył 500 ms
+          description: 95. percentyl czasu odpowiedzi HTTP w aplikacji Polls przekracza 0.5 s.
+        labels:
+          severity: warning
+          service: polls
