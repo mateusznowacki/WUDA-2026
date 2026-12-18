@@ -1,10 +1,13 @@
 import datetime
+import logging
 
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import Question
+from mysite.telemetry import OtelContextFilter, get_polls_instruments, get_tracer
+
+from .models import Choice, Question
 
 
 class QuestionModelTests(TestCase):
@@ -128,3 +131,70 @@ class QuestionDetailViewTests(TestCase):
         url = reverse('polls:detail', args=(past_question.id,))
         response = self.client.get(url)
         self.assertContains(response, past_question.question_text)
+
+
+class VoteViewTests(TestCase):
+    def setUp(self):
+        self.question = create_question(question_text="Favorite tool?", days=-1)
+        self.choice = Choice.objects.create(question=self.question, choice_text="OpenTelemetry", votes=0)
+
+    def test_valid_vote_increments_votes_and_redirects(self):
+        url = reverse('polls:vote', args=(self.question.id,))
+        with self.assertLogs('polls.views', level='INFO') as cm:
+            response = self.client.post(url, {'choice': self.choice.id})
+        self.assertRedirects(response, reverse('polls:results', args=(self.question.id,)))
+        self.choice.refresh_from_db()
+        self.assertEqual(self.choice.votes, 1)
+        self.assertTrue(any("Vote recorded" in msg for msg in cm.output))
+
+    def test_missing_choice_renders_error_and_logs_warning(self):
+        url = reverse('polls:vote', args=(self.question.id,))
+        with self.assertLogs('polls.views', level='WARNING') as cm:
+            response = self.client.post(url, {})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "You didn&#x27;t select a choice.")
+        self.assertTrue(any("Vote failed" in msg for msg in cm.output))
+
+    def test_non_numeric_choice_renders_error_instead_of_500(self):
+        url = reverse('polls:vote', args=(self.question.id,))
+        with self.assertLogs('polls.views', level='WARNING'):
+            response = self.client.post(url, {'choice': 'not-a-number'})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "You didn&#x27;t select a choice.")
+
+    def test_non_existent_choice_renders_error(self):
+        url = reverse('polls:vote', args=(self.question.id,))
+        with self.assertLogs('polls.views', level='WARNING'):
+            response = self.client.post(url, {'choice': 999999})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "You didn&#x27;t select a choice.")
+
+    def test_vote_for_missing_question_returns_404(self):
+        url = reverse('polls:vote', args=(999999,))
+        response = self.client.post(url, {'choice': self.choice.id})
+        self.assertEqual(response.status_code, 404)
+
+
+class TelemetryTests(TestCase):
+    def test_otel_context_filter_sets_default_ids(self):
+        record = logging.LogRecord(
+            name='polls.views',
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=1,
+            msg='hello',
+            args=(),
+            exc_info=None,
+        )
+        self.assertTrue(OtelContextFilter().filter(record))
+        self.assertEqual(record.otelTraceID, '0')
+        self.assertEqual(record.otelSpanID, '0')
+
+    def test_lazy_instruments_and_tracer_are_usable(self):
+        tracer = get_tracer()
+        with tracer.start_as_current_span('test.span') as span:
+            span.set_attribute('key', 'value')
+        votes, errors, duration = get_polls_instruments()
+        votes.add(1, {'question_id': '1'})
+        errors.add(1)
+        duration.record(0.01)

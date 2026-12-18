@@ -182,8 +182,27 @@ CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
+    'filters': {
+        'otel_context': {
+            '()': 'mysite.telemetry.OtelContextFilter',
+        },
+    },
+    'formatters': {
+        'standard': {
+            'format': (
+                '%(asctime)s %(levelname)s [%(name)s] '
+                'trace_id=%(otelTraceID)s span_id=%(otelSpanID)s '
+                '%(message)s'
+            ),
+        },
+    },
     'handlers': {
-        'console': {'class': 'logging.StreamHandler'},
+        'console': {
+            'class': 'logging.StreamHandler',
+            'stream': 'ext://sys.stdout',
+            'filters': ['otel_context'],
+            'formatter': 'standard',
+        },
     },
     'root': {
         'handlers': ['console'],

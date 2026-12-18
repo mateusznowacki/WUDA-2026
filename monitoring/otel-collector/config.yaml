@@ -14,8 +14,11 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
   batch: {}
-  # TODO: dodajcie memory_limiter i przeczytajcie, dlaczego powinien być pierwszy w pipeline.
 
 exporters:
   # Trace'y -> Jaeger (po OTLP, w sieci dockera)
@@ -36,7 +39,7 @@ exporters:
   # Wypisuje dane na konsolę Collectora: docker compose logs -f otel-collector
   # Zmieńcie na "detailed", gdy chcecie zobaczyć pełną zawartość spanów/metryk.
   debug:
-    verbosity: basic
+    verbosity: detailed
 
 extensions:
   health_check:
@@ -47,10 +50,10 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
+      processors: [memory_limiter, batch]
       exporters: [otlp_grpc/jaeger, debug]
     metrics:
       receivers: [otlp]
-      processors: [batch]
+      processors: [memory_limiter, batch]
       exporters: [otlp_http/prometheus, debug]
     # TODO (opcjonalnie): pipeline "logs" - na razie logi zostają na stdout aplikacji.

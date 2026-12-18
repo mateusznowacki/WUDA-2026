@@ -88,3 +88,73 @@ kubectl port-forward -n traefik svc/traefik 8081:80
 ```
 
 Otwórz http://localhost:8081/polls/.
+
+## Monitoring
+
+### Architektura i uruchomienie
+
+Aplikacja jest zinstrumentowana przy użyciu **OpenTelemetry** (`mysite/telemetry.py`, inicjalizacja w hooku `post_fork` w `gunicorn.conf.py`). Trace'y i metryki są wysyłane po OTLP gRPC do **OpenTelemetry Collectora** (z procesorami `memory_limiter` i `batch`), który przekazuje trace'y do **Jaegera**, a metryki do **Prometheusa**. Wizualizację zapewnia **Grafana** z automatycznie ładowanym dashboardem (`monitoring/grafana/`).
+
+1. Przygotowanie pliku środowiskowego dla stosu monitoringu (ustaw `GRAFANA_ADMIN_PASSWORD`):
+```bash
+cp monitoring/.env.example monitoring/.env
+```
+
+2. Uruchomienie całego stosu monitoringu wraz z aplikacją i bazą PostgreSQL:
+```bash
+cd monitoring && docker compose up -d --build
+```
+
+3. Opcjonalny smoke test samego stosu monitoringu (wysyła syntetyczne dane serwisu `smoke-test`):
+```bash
+cd monitoring
+docker compose --profile smoke run --rm telemetrygen-traces
+docker compose --profile smoke run --rm telemetrygen-metrics
+```
+
+4. Generowanie ruchu testowego (lista pytań, poprawne głosy, głosy bez wyboru odpowiedzi, żądania `404`):
+```bash
+./monitoring/generate_traffic.sh
+```
+
+#### Adresy usług
+| Usługa | Adres |
+|---|---|
+| Aplikacja Polls | `http://localhost:8000/polls/` |
+| Grafana | `http://localhost:3000` |
+| Prometheus | `http://localhost:9090` |
+| Jaeger | `http://localhost:16686` |
+| OpenTelemetry Collector (OTLP gRPC / HTTP) | `localhost:4317` / `localhost:4318` |
+| Mailpit (powiadomienia e-mail z alertów) | `http://localhost:8026` |
+
+### Własne metryki i telemetria
+
+| Nazwa metryki (OTel) | Typ | Jednostka | Nazwa w Prometheusie | Co mierzy i po co |
+|---|---|---|---|---|
+| `polls.votes` | `Counter` | `{vote}` | `polls_votes_total` | Liczba oddanych głosów (z atrybutem `question_id`) — do śledzenia zaangażowania użytkowników i popularności pytań |
+| `polls.vote.errors` | `Counter` | `{error}` | `polls_vote_errors_total` | Liczba nieudanych prób głosowania (brak wybranej odpowiedzi) — do wykrywania problemów UX lub błędów formularza |
+| `polls.vote.duration` | `Histogram` | `s` | `polls_vote_duration_seconds_*` | Czas obsługi widoku głosowania — do monitorowania opóźnień (np. `p95`) operacji zapisu głosu |
+| `polls.questions` | `ObservableGauge` | `{question}` | `polls_questions` | Aktualna liczba pytań w bazie danych — do monitorowania stanu zasobów aplikacji |
+
+- **Własny span `vote.save`**: tworzony w widoku `vote` (`polls/views.py`) wokół zapisu głosu w bazie danych. Jest zagnieżdżony pod automatycznym spanem HTTP `POST polls/<int:question_id>/vote/` i zawiera atrybuty `poll.question_id` oraz `poll.choice_id`.
+- **Korelacja logów**: logi aplikacji trafiają na `stdout` wraz z polami `trace_id` oraz `span_id` (wstrzykiwanymi przez `LoggingInstrumentor` i filtr `OtelContextFilter`), co pozwala odnaleźć konkretny trace w Jaegerze bezpośrednio na podstawie wpisu w logach.
+
+### Alerty w Grafanie
+
+Reguły alertów i kanał powiadomień są ładowane automatycznie z `monitoring/grafana/alerting/` (wysyłka e-mail przez lokalny serwer SMTP **Mailpit** dostępny pod `http://localhost:8026`, bez przechowywania sekretów w repozytorium):
+
+| Alert | Warunek | Severity |
+|---|---|---|
+| **Aplikacja Polls nie działa** (`polls-app-down`) | Brak danych (`polls_questions`) z serwisu `polls` przez > 2 min | `critical` |
+| **Wysoki odsetek błędów 5xx (> 5%)** (`polls-high-5xx-rate`) | Odsetek odpowiedzi HTTP `5xx` > 5% przez 5 min | `critical` |
+| **Wolne odpowiedzi HTTP (p95 > 500 ms)** (`polls-high-latency-p95`) | `p95` czasu odpowiedzi HTTP > 0.5 s przez 2 min | `warning` |
+
+Testowe wywołanie alertu: `docker compose -f monitoring/docker-compose.yaml stop web` (po > 2 min powiadomienie trafia do skrzynki Mailpit).
+
+### Zrzuty ekranu
+
+![Dashboard Polls w Grafanie](docs/screenshots/grafana-dashboard.png)
+
+![Trace w Jaegerze z własnym spanem vote.save](docs/screenshots/jaeger-trace.png)
+
+![Powiadomienie z alertu w Grafanie (Mailpit)](docs/screenshots/grafana-alert-notification.png)

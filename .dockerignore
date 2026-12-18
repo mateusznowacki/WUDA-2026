@@ -7,9 +7,13 @@
 *.sqlite3
 staticfiles
 .env
+**/.env
 .venv
 venv
 Dockerfile
 docker-compose.yml
 .dockerignore
+monitoring
+docs
+helm
 WYMAGANIA_PROJEKTU.md

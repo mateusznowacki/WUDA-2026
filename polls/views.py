@@ -1,10 +1,18 @@
+import logging
+import time
+
+from django.db.models import F
 from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views import generic
 
+from mysite.telemetry import get_polls_instruments, get_tracer
+
 from .models import Choice, Question
+
+logger = logging.getLogger(__name__)
 
 
 class IndexView(generic.ListView):
@@ -38,19 +46,32 @@ class ResultsView(generic.DetailView):
 
 
 def vote(request, question_id):
-    question = get_object_or_404(Question, pk=question_id)
+    start = time.perf_counter()
+    votes_counter, vote_errors_counter, vote_duration_histogram = get_polls_instruments()
     try:
-        selected_choice = question.choice_set.get(pk=request.POST['choice'])
-    except (KeyError, Choice.DoesNotExist):
-        # Redisplay the question voting form.
-        return render(request, 'polls/detail.html', {
-            'question': question,
-            'error_message': "You didn't select a choice.",
-        })
-    else:
-        selected_choice.votes += 1
-        selected_choice.save()
-        # Always return an HttpResponseRedirect after successfully dealing
-        # with POST data. This prevents data from being posted twice if a
-        # user hits the Back button.
-        return HttpResponseRedirect(reverse('polls:results', args=(question.id,)))
+        question = get_object_or_404(Question, pk=question_id)
+        try:
+            selected_choice = question.choice_set.get(pk=request.POST['choice'])
+        except (KeyError, ValueError, Choice.DoesNotExist):
+            vote_errors_counter.add(1)
+            logger.warning("Vote failed for question_id=%s: no valid choice selected", question.id)
+            # Redisplay the question voting form.
+            return render(request, 'polls/detail.html', {
+                'question': question,
+                'error_message': "You didn't select a choice.",
+            })
+        else:
+            tracer = get_tracer()
+            with tracer.start_as_current_span("vote.save") as span:
+                span.set_attribute("poll.question_id", question.id)
+                span.set_attribute("poll.choice_id", selected_choice.id)
+                selected_choice.votes = F("votes") + 1
+                selected_choice.save(update_fields=["votes"])
+            votes_counter.add(1, {"question_id": str(question.id)})
+            logger.info("Vote recorded for question_id=%s choice_id=%s", question.id, selected_choice.id)
+            # Always return an HttpResponseRedirect after successfully dealing
+            # with POST data. This prevents data from being posted twice if a
+            # user hits the Back button.
+            return HttpResponseRedirect(reverse('polls:results', args=(question.id,)))
+    finally:
+        vote_duration_histogram.record(time.perf_counter() - start)
